@@ -45,9 +45,9 @@ use crate::schemas::properties::{ModelFreshness, ModelState};
 use crate::schemas::serde::StringOrArrayOfStrings;
 use crate::schemas::serde::{
     IndexesConfig, PrimaryKeyConfig, RefreshableConfig, StringOrInteger, bool_or_string_bool,
-    column_types_map, default_type, event_time_or_map_to_string, f64_or_string_f64,
-    hours_to_expiration_or_string_omissible, model_constraints_or_map, string_or_number_to_string,
-    u64_or_string_u64,
+    bool_or_string_bool_omissible, column_types_map, default_type, event_time_or_map_to_string,
+    f64_or_string_f64, hours_to_expiration_or_string_omissible, model_constraints_or_map,
+    string_or_number_to_string, u64_or_string_u64,
 };
 use dbt_proc_macros::{DefaultTo, Resolvable};
 use dbt_yaml::ShouldBe;
@@ -268,9 +268,9 @@ pub struct ProjectModelConfig {
     #[serde(
         default,
         rename = "+full_refresh",
-        deserialize_with = "bool_or_string_bool"
+        deserialize_with = "bool_or_string_bool_omissible"
     )]
-    pub full_refresh: Option<bool>,
+    pub full_refresh: Omissible<Option<bool>>,
     #[serde(rename = "+grant_access_to")]
     pub grant_access_to: Option<Vec<GrantAccessToTarget>>,
     #[serde(rename = "+grants")]
@@ -764,7 +764,7 @@ impl TypedRecursiveConfig for ProjectModelConfig {
             || self.freshness.is_some()
             || self.state.is_some()
             || self.latest_version_pointer.is_some()
-            || self.full_refresh.is_some()
+            || self.full_refresh.is_present()
             || self.grant_access_to.is_some()
             || self.grants.0.is_present()
             || self.group.is_some()
@@ -927,8 +927,8 @@ pub struct ModelConfig {
     #[serde(default, deserialize_with = "column_types_map")]
     pub column_types: Option<BTreeMap<Spanned<String>, String>>,
     pub compute: Option<ComputeArg>,
-    #[serde(default, deserialize_with = "bool_or_string_bool")]
-    pub full_refresh: Option<bool>,
+    #[serde(default, deserialize_with = "bool_or_string_bool_omissible")]
+    pub full_refresh: Omissible<Option<bool>>,
     pub unique_key: Option<DbtUniqueKey>,
     pub on_schema_change: Option<OnSchemaChange>,
     pub on_configuration_change: Option<OnConfigurationChange>,
@@ -1571,7 +1571,7 @@ impl ModelConfig {
         let pre_hook_eq = hooks_equal(&self.pre_hook, &other.pre_hook);
         // let quoting_eq = self.quoting == other.quoting // TODO: re-enable when no longer using mantle/core manifests in IA
         let column_types_eq_result = column_types_eq(&self.column_types, &other.column_types); // Custom comparison for column_types
-        let full_refresh_eq = self.full_refresh == other.full_refresh;
+        let full_refresh_eq = omissible_option_eq(&self.full_refresh, &other.full_refresh);
         let unique_key_eq = self.unique_key == other.unique_key;
         let on_schema_change_eq_result =
             on_schema_change_eq(&self.on_schema_change, &other.on_schema_change); // Custom comparison for on_schema_change

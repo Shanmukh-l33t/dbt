@@ -268,6 +268,18 @@ where
         .or_else(|| value.as_str().map(|s| s.to_lowercase() == "true")))
 }
 
+/// Like `bool_or_string_bool`, but keeps an explicit `null` (`Present(None)`) distinct
+/// from an omitted key so it can clear a value inherited from a parent folder.
+/// Relies on `#[serde(default)]` to produce `Omitted` for absent keys. See dbt-labs/dbt#17234.
+pub fn bool_or_string_bool_omissible<'de, D>(
+    deserializer: D,
+) -> Result<Omissible<Option<bool>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Omissible::Present(bool_or_string_bool(deserializer)?))
+}
+
 pub fn bool_or_string_bool_default<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: Deserializer<'de>,

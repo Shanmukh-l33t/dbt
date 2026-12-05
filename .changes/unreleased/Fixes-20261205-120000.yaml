@@ -1,0 +1,7 @@
+kind: Fixes
+body: An empty `+full_refresh:` in `dbt_project.yml` clears a parent folder's `full_refresh` setting again, as in dbt v1.
+time: 2026-12-05T12:00:00.000000+00:00
+custom:
+    author: Shanmukh-l33t
+    issue: ""
+    project: dbt-core

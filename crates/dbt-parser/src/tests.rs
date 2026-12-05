@@ -1326,6 +1326,41 @@ mod tests {
             .flatten()
     }
 
+    /// dbt-labs/dbt#17234: an empty `+full_refresh:` (YAML null) clears the parent
+    /// folder's `false`, while an omitted key still inherits it.
+    #[test]
+    fn test_empty_full_refresh_clears_inherited_false_in_project_hierarchy() {
+        let tree = build_model_config_tree(
+            r#"
+        snowplow:
+          +full_refresh: false
+          cleared:
+            +full_refresh:
+          inherited:
+            +materialized: table
+        "#,
+        );
+        let full_refresh = |fqn: &[&str]| {
+            let fqn: Vec<String> = fqn.iter().map(|s| s.to_string()).collect();
+            let mut cfg = tree.get_config_for_fqn(&fqn).clone();
+            cfg.apply_package_defaults(DEFAULT_DBT_QUOTING);
+            cfg.apply_resolve_defaults((StaticAnalysisKind::default(), None, None));
+            cfg.finalize().full_refresh.into_inner().flatten()
+        };
+
+        assert_eq!(full_refresh(&["snowplow"]), Some(false));
+        assert_eq!(
+            full_refresh(&["snowplow", "cleared"]),
+            None,
+            "empty +full_refresh: must clear the inherited false"
+        );
+        assert_eq!(
+            full_refresh(&["snowplow", "inherited"]),
+            Some(false),
+            "omitted key must still inherit full_refresh"
+        );
+    }
+
     /// dbt-core#15473: a concrete value at a more specific level overrides the
     /// inherited value.
     #[test]

@@ -2762,7 +2762,7 @@ mod tests {
             (
                 "full_refresh",
                 ExcludeKind::Relevant,
-                Box::new(|n| n.deprecated_config.full_refresh = Some(true)),
+                Box::new(|n| n.deprecated_config.full_refresh = Omissible::Present(Some(true))),
             ),
             (
                 "unique_key",
