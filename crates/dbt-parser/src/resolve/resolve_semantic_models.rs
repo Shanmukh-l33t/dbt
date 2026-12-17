@@ -231,7 +231,7 @@ pub async fn resolve_semantic_models(
         }
 
         // TODO: These are reused from resolve_models, can probably refactor to implement methods in PropertiesEntry
-        let model_maybe_version = mpe.version_info.as_ref().map(|v| v.version.clone());
+        let model_maybe_version = mpe.version_info.as_ref().map(|v| v.version.to_string());
         let model_unique_id = get_unique_id(&mpe.name, package_name, model_maybe_version, "model");
 
         // If a semantic_model is declared in YAML but the underlying model SQL

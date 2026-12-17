@@ -12,6 +12,7 @@ use dbt_common::FsResult;
 use dbt_jinja_utils::jinja_environment::JinjaEnv;
 use dbt_schemas::schemas::properties::MinimalSchemaValue;
 use dbt_schemas::schemas::serde::FloatOrString;
+use dbt_schemas::schemas::serde::StringOrInteger;
 use dbt_yaml::Verbatim;
 use minijinja::Value as MinijinjaValue;
 use std::collections::BTreeMap;
@@ -102,8 +103,8 @@ pub(crate) fn take_model_entries(
 
 #[derive(Debug, Clone)]
 pub struct VersionInfo {
-    pub version: String,
-    pub latest_version: String,
+    pub version: StringOrInteger,
+    pub latest_version: StringOrInteger,
     pub versioned_name: String,
     /// This version's raw `config:` mapping. Consumed only by
     /// [`merge_version_config_into_schema_value`]; a second merge would apply it twice.
@@ -147,8 +148,8 @@ fn collect_model_version_info(model: &MinimalSchemaValue) -> Vec<(String, Option
             .iter()
             .map(|v| {
                 let version = match &v.v {
-                    dbt_yaml::Value::String(s, _) => Some(s.to_string()),
-                    dbt_yaml::Value::Number(n, _) => Some(n.to_string()),
+                    dbt_yaml::Value::String(s, _) => Some(StringOrInteger::String(s.to_string())),
+                    dbt_yaml::Value::Number(n, _) => Some(StringOrInteger::from(n.to_string())),
                     _ => None,
                 }
                 .unwrap_or_else(|| {
@@ -171,7 +172,7 @@ fn collect_model_version_info(model: &MinimalSchemaValue) -> Vec<(String, Option
                 )
             })
             .collect::<Vec<_>>();
-        let latest_version = model
+        let latest_version_string = model
             .latest_version
             .clone()
             .map(|v| match v {
@@ -182,7 +183,7 @@ fn collect_model_version_info(model: &MinimalSchemaValue) -> Vec<(String, Option
                 // Try parsing as numbers first
                 let numeric_versions: Vec<_> = version_entries
                     .iter()
-                    .filter_map(|(v, _, _)| v.parse::<f32>().ok())
+                    .filter_map(|(v, _, _)| v.to_string().parse::<f32>().ok())
                     .collect();
 
                 if numeric_versions.len() == version_entries.len() {
@@ -196,17 +197,25 @@ fn collect_model_version_info(model: &MinimalSchemaValue) -> Vec<(String, Option
                     // Otherwise use lexicographically last
                     version_entries
                         .iter()
-                        .map(|(v, _, _)| v)
+                        .map(|(v, _, _)| v.to_string())
                         .max()
                         .unwrap()
-                        .clone()
                 }
             });
+        let latest_version = match &model.latest_version {
+            Some(FloatOrString::String(s)) => StringOrInteger::String(s.clone()),
+            Some(FloatOrString::Number(n)) => StringOrInteger::from(n.to_string()),
+            None => version_entries
+                .iter()
+                .find(|(v, _, _)| v.to_string() == latest_version_string)
+                .map(|(v, _, _)| v.clone())
+                .unwrap_or_else(|| latest_version_string.clone().into()),
+        };
 
         // Find the config for the latest version from existing version entries
         let latest_version_config = version_entries
             .iter()
-            .find(|(v, _, _)| v == &latest_version)
+            .find(|(v, _, _)| v.to_string() == latest_version_string)
             .map(|(_, _, config)| config.clone())
             .unwrap_or_else(|| Verbatim::from(None));
 
@@ -230,7 +239,7 @@ fn collect_model_version_info(model: &MinimalSchemaValue) -> Vec<(String, Option
                         versioned_name: d.clone(),
                         all_versions: version_entries
                             .iter()
-                            .map(|(v, d, _)| (v.clone(), d.clone()))
+                            .map(|(v, d, _)| (v.to_string(), d.clone()))
                             .collect(),
                         version_config: config.clone(),
                     }),
@@ -347,8 +356,8 @@ mod tests {
             let entry = &entries[key];
             assert_eq!(entry.name, "customers");
             let version_info = entry.version_info.as_ref().expect("a version");
-            assert_eq!(version_info.version, version);
-            assert_eq!(version_info.latest_version, "2");
+            assert_eq!(version_info.version.to_string(), version);
+            assert_eq!(version_info.latest_version.to_string(), "2");
             assert_eq!(version_info.versioned_name, key);
             assert_eq!(version_info.all_versions.len(), 2);
         }
@@ -367,6 +376,36 @@ mod tests {
         assert_eq!(
             schema(&entries["customers_latest"]).as_deref(),
             Some("core")
+        );
+        Ok(())
+    }
+
+    #[dbt_runtime::test]
+    async fn a_quoted_version_stays_a_string_and_an_unquoted_one_an_integer() -> FsResult<()> {
+        let entries = model_entries(&[(
+            "a.yml",
+            "models:\n  - name: orders\n    latest_version: 1\n    versions:\n      - v: \"0\"\n      - v: 1\n",
+        )])
+        .await?;
+        let quoted = entries["orders_v0"]
+            .version_info
+            .as_ref()
+            .expect("a version");
+        let unquoted = entries["orders_v1"]
+            .version_info
+            .as_ref()
+            .expect("a version");
+        assert_eq!(
+            serde_json::to_value(&quoted.version).unwrap(),
+            serde_json::json!("0")
+        );
+        assert_eq!(
+            serde_json::to_value(&unquoted.version).unwrap(),
+            serde_json::json!(1)
+        );
+        assert_eq!(
+            serde_json::to_value(&quoted.latest_version).unwrap(),
+            serde_json::json!(1)
         );
         Ok(())
     }

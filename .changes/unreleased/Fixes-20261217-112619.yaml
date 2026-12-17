@@ -1,0 +1,7 @@
+kind: Fixes
+body: 'Keep quoted model version values such as `v: "0"` as strings so the version 0 model keeps its `_v0` alias suffix.'
+time: 2026-12-17T11:26:19+00:00
+custom:
+    author: Shanmukh-l33t
+    issue: "17279"
+    project: dbt-core
