@@ -1966,7 +1966,7 @@ pub fn conform_normalized_snapshot_raw_code_to_mantle_format(normalized_full: &s
             .filter_map(|p| s.find(*p))
             .min()
     };
-    let rfind_closing = |s: &str| -> Option<usize> {
+    let find_closing = |s: &str| -> Option<usize> {
         [
             "{%-endsnapshot",
             "{%- endsnapshot",
@@ -1974,8 +1974,8 @@ pub fn conform_normalized_snapshot_raw_code_to_mantle_format(normalized_full: &s
             "{% endsnapshot",
         ]
         .iter()
-        .filter_map(|p| s.rfind(*p))
-        .max()
+        .filter_map(|p| s.find(*p))
+        .min()
     };
 
     // Remove everything before and including the opening snapshot tag.
@@ -1995,11 +1995,11 @@ pub fn conform_normalized_snapshot_raw_code_to_mantle_format(normalized_full: &s
         })
         .unwrap_or(normalized_full);
 
-    // Strip the closing endsnapshot tag.
-    let normalized_sql = sql_without_opening
-        .strip_suffix("-%}")
-        .or_else(|| sql_without_opening.strip_suffix("%}"))
-        .and_then(|s| rfind_closing(s).map(|pos| &s[..pos]))
+    // Strip the closing endsnapshot tag. Cut at the first closing tag after
+    // the opening one so content below it (for example trailing comments)
+    // cannot leak into the hashed body.
+    let normalized_sql = find_closing(sql_without_opening)
+        .map(|pos| &sql_without_opening[..pos])
         .unwrap_or(sql_without_opening);
 
     // Trim boundary whitespace left behind by tag stripping. Without this, on-disk
@@ -2569,6 +2569,27 @@ exclude: 3
         assert_eq!(
             from_disk, from_manifest,
             "Conform pipeline must produce byte-equal output for on-disk and Mantle-stored raw_code"
+        );
+    }
+
+    #[test]
+    fn test_conform_normalized_snapshot_ignores_content_after_endsnapshot() {
+        // dbt-core#17538: a comment below `{% endsnapshot %}` must not leak into
+        // the hashed body. Before this fix the trailing `-%}`/`%}` suffix check
+        // failed and returned the endsnapshot tag and the comment in the hash,
+        // flagging an unchanged snapshot as state:modified.body.
+        let with_comment = "{% snapshot ip_location %} {{ config(target_schema='utils') }} select 1 as id {% endsnapshot %} /* comment1 */ /* comment2 */";
+        let without_comment = "{% snapshot ip_location %} {{ config(target_schema='utils') }} select 1 as id {% endsnapshot %}";
+        let stripped =
+            conform_normalized_snapshot_raw_code_to_mantle_format(&normalize_sql(with_comment));
+        assert!(
+            !stripped.contains("endsnapshot") && !stripped.contains("comment1"),
+            "content after endsnapshot leaked into the hashed raw_code: {stripped:?}"
+        );
+        assert_eq!(
+            stripped,
+            conform_normalized_snapshot_raw_code_to_mantle_format(&normalize_sql(without_comment)),
+            "a trailing comment must not change the snapshot body checksum input"
         );
     }
 

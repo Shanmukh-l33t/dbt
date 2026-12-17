@@ -467,7 +467,8 @@ pub async fn resolve_snapshots(
             // to the original macro instead of the original macro itself.
             let recalculated_checksum =
                 if let Some(original_path) = snapshot_original_paths.get(&dbt_asset.path) {
-                    recalculate_snapshot_checksum(arg, original_path, &sql_file_info).await
+                    recalculate_snapshot_checksum(arg, original_path, &sql_file_info, snapshot_name)
+                        .await
                 } else {
                     // Not a macro-based snapshot, use the checksum from sql_file_info
                     sql_file_info.checksum.clone()
@@ -585,8 +586,11 @@ pub async fn resolve_snapshots(
                 if let Some(original_path) = snapshot_original_paths.get(&dbt_asset.path) {
                     match tokiofs::read_to_string(original_path).await {
                         Ok(sql) => {
-                            let body = extract_snapshot_block_body(&sql);
-                            let cfg = parse_unrendered_config(&sql, true);
+                            let body = extract_snapshot_block_body(&sql, snapshot_name);
+                            let cfg = match body.as_deref() {
+                                Some(body) => parse_unrendered_config(body, true),
+                                None => parse_unrendered_config(&sql, true),
+                            };
                             (cfg, body)
                         }
                         Err(_) => (None, None),
@@ -877,28 +881,31 @@ pub async fn resolve_snapshots(
     Ok((snapshots, disabled_snapshots, read_injected))
 }
 
-/// Extract the verbatim body between `{% snapshot ... %}` and `{% endsnapshot %}`
-/// tags. Returns None if the input is not a block-style snapshot.
+/// Extract the verbatim body of the `{% snapshot <snapshot_name> %}` block.
+/// Returns None if no block with that name is defined in the input.
 ///
 /// dbt-core's snapshot parser uses the body (not the wrapping tags) as `raw_code`;
 /// fs needs to match so that `state:modified.body` and
 /// `{{ this }}` ref scans against fs-produced manifests behave identically.
-fn extract_snapshot_block_body(sql: &str) -> Option<String> {
+/// A single file can define several snapshot blocks, so the body runs from the
+/// named opening tag to the first `endsnapshot` after it.
+fn extract_snapshot_block_body(sql: &str, snapshot_name: &str) -> Option<String> {
     static SNAPSHOT_OPEN_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\{%(-?)\s*snapshot\s+\w+\s*(-?)%\}").unwrap()
+        regex::Regex::new(r"\{%(-?)\s*snapshot\s+(\w+)\s*(-?)%\}").unwrap()
     });
     static SNAPSHOT_CLOSE_RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\{%(-?)\s*endsnapshot\s*(-?)%\}").unwrap());
 
-    let open = SNAPSHOT_OPEN_RE.captures(sql)?;
+    let open = SNAPSHOT_OPEN_RE
+        .captures_iter(sql)
+        .find(|c| c.get(2).unwrap().as_str() == snapshot_name)?;
     let open_full = open.get(0).unwrap();
     let body_start = open_full.end();
-    let open_trail_dash = !open.get(2).unwrap().as_str().is_empty();
+    let open_trail_dash = !open.get(3).unwrap().as_str().is_empty();
 
     let close = SNAPSHOT_CLOSE_RE
         .captures_iter(sql)
-        .filter(|c| c.get(0).unwrap().start() >= body_start)
-        .last()?;
+        .find(|c| c.get(0).unwrap().start() >= body_start)?;
     let close_full = close.get(0).unwrap();
     let close_lead_dash = !close.get(1).unwrap().as_str().is_empty();
 
@@ -914,26 +921,139 @@ fn extract_snapshot_block_body(sql: &str) -> Option<String> {
     Some(body.to_string())
 }
 
+/// Hash a snapshot raw_code the same way the parse phase does: normalize
+/// whitespace and case, then conform to the Mantle layout.
+fn snapshot_body_checksum(raw_code: &str) -> DbtChecksum {
+    let normalized_full = normalize_sql(raw_code);
+    let normalized_sql = conform_normalized_snapshot_raw_code_to_mantle_format(&normalized_full);
+    DbtChecksum::hash(normalized_sql.as_bytes())
+}
+
 async fn recalculate_snapshot_checksum(
     arg: &ResolveArgs,
     original_path: &PathBuf,
     sql_file_info: &SqlFileInfo<SnapshotConfig>,
+    snapshot_name: &str,
 ) -> DbtChecksum {
     // Read original snapshot file
     let original_absolute_path = arg.io.in_dir.join(original_path);
     match tokiofs::read_to_string(&original_absolute_path).await {
         Ok(original_sql) => {
-            // First normalize: remove all whitespace and lowercase
-            let normalized_full = normalize_sql(&original_sql);
-
-            let normalized_sql =
-                conform_normalized_snapshot_raw_code_to_mantle_format(&normalized_full);
-            DbtChecksum::hash(normalized_sql.as_bytes())
+            let raw_code =
+                extract_snapshot_block_body(&original_sql, snapshot_name).unwrap_or(original_sql);
+            snapshot_body_checksum(&raw_code)
         }
         Err(e) => {
             // Fallback to sql_file_info checksum if original file can't be read
             emit_warn_log_from_fs_error(*e);
             sql_file_info.checksum.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MULTI_BLOCK_SQL: &str = r#"
+{% snapshot multi_block_a %}
+
+{{ config(
+    unique_key='customer_id',
+    strategy='check',
+    check_cols=['status']
+) }}
+
+select
+    customer_id,
+    status,
+    updated_at
+from {{ ref('my_model') }}
+
+{% endsnapshot %}
+
+{% snapshot multi_block_b %}
+
+{{ config(
+    unique_key='other_id',
+    strategy='check',
+    check_cols=['status']
+) }}
+
+select
+    other_id,
+    status,
+    updated_at
+from {{ ref('my_model') }}
+
+{% endsnapshot %}
+"#;
+
+    const BLOCK_A_ONLY_SQL: &str = r#"
+{% snapshot multi_block_a %}
+
+{{ config(
+    unique_key='customer_id',
+    strategy='check',
+    check_cols=['status']
+) }}
+
+select
+    customer_id,
+    status,
+    updated_at
+from {{ ref('my_model') }}
+
+{% endsnapshot %}
+"#;
+
+    #[test]
+    fn test_extract_snapshot_block_body_scopes_to_named_block() {
+        let a = extract_snapshot_block_body(MULTI_BLOCK_SQL, "multi_block_a").unwrap();
+        let b = extract_snapshot_block_body(MULTI_BLOCK_SQL, "multi_block_b").unwrap();
+        assert!(a.contains("customer_id"), "first block body lost: {a:?}");
+        assert!(
+            !a.contains("multi_block_b") && !a.contains("other_id"),
+            "first block body leaked into the next block: {a:?}"
+        );
+        assert!(b.contains("other_id"), "second block body lost: {b:?}");
+        assert!(
+            !b.contains("multi_block_a") && !b.contains("customer_id"),
+            "second block body leaked into the previous block: {b:?}"
+        );
+    }
+
+    #[test]
+    fn test_snapshot_body_checksum_matches_same_block_alone_in_file() {
+        // state:modified compares checksums. A block in a shared file must
+        // hash the same as the same block alone in its own file, or an
+        // unchanged snapshot is selected as modified.
+        let a_shared = extract_snapshot_block_body(MULTI_BLOCK_SQL, "multi_block_a").unwrap();
+        let a_alone = extract_snapshot_block_body(BLOCK_A_ONLY_SQL, "multi_block_a").unwrap();
+        let b_shared = extract_snapshot_block_body(MULTI_BLOCK_SQL, "multi_block_b").unwrap();
+        assert_eq!(a_shared, a_alone);
+        assert_eq!(
+            snapshot_body_checksum(&a_shared),
+            snapshot_body_checksum(&a_alone)
+        );
+        assert_ne!(
+            snapshot_body_checksum(&a_shared),
+            snapshot_body_checksum(&b_shared),
+            "distinct snapshot blocks must not share one checksum"
+        );
+    }
+
+    #[test]
+    fn test_extract_snapshot_block_body_ignores_content_after_endsnapshot() {
+        let with_comment = format!(
+            "{}\n/* comment1 */\n/* comment2 */\n",
+            BLOCK_A_ONLY_SQL.trim_end()
+        );
+        let body = extract_snapshot_block_body(&with_comment, "multi_block_a").unwrap();
+        let expected = extract_snapshot_block_body(BLOCK_A_ONLY_SQL, "multi_block_a").unwrap();
+        assert_eq!(
+            body, expected,
+            "content after endsnapshot must not enter the snapshot body"
+        );
     }
 }

@@ -1,0 +1,7 @@
+kind: Fixes
+body: Fix state:modified selecting unchanged snapshots when a snapshot file defines more than one block or when a comment follows endsnapshot
+time: 2026-12-17T15:21:21+00:00
+custom:
+    author: Shanmukh-l33t
+    issue: "17538"
+    project: dbt-core
